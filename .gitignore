@@ -1,0 +1,9 @@
+node_modules
+.env
+.env.*
+uploads
+logs
+tmp
+output
+.next
+*.log
