@@ -20,6 +20,13 @@ async function connectMongo() {
 const app = buildApp();
 
 module.exports = async (request, response) => {
+  const publicPath = String(request.url || '').split('?')[0];
+  const publicOnly = publicPath === '/' || /^\/(robots\.txt|sitemap\.xml|manifest\.webmanifest|llms\.txt|how|features|pricing|payments|about|privacy|terms|support|brand|logos|js|css|favicon\.svg)(\/|$)/.test(publicPath);
+  if (publicOnly) {
+    app(request, response);
+    return;
+  }
+
   try {
     await connectMongo();
   } catch (error) {
