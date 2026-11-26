@@ -194,7 +194,7 @@ function phone({ brand = 'Your brand', hook = '', captions = [], cta = 'Learn mo
 
 /* ============================================================ PUBLIC SITE */
 function siteNav() {
-  const links = [['#/how', 'How it works'], ['#/features', 'Features'], ['#/pricing', 'Pricing'], ['#/payments', 'Payments'], ['#/about', 'About']];
+  const links = [['#/how', 'How it works'], ['#/features', 'Features'], ['#/pricing', 'Pricing'], ['#/payments', 'Payments'], ['#/about', 'About'], ...(me ? [['#/plans', 'Plans']] : [])];
   const cur = location.hash || '#/';
   const auth = () => (me
     ? [h('a', { class: 'btn btn-primary', href: '#/dashboard' }, 'Open dashboard', icon('arrow', 16))]
@@ -225,7 +225,7 @@ function landing() {
     h('div', { class: 'amt' }, '$' + amt, h('small', {}, amt ? ' / month' : ' forever')),
     h('p', { class: 'muted' }, desc),
     h('ul', {}, feats.map((f) => h('li', {}, icon('check', 16), f))),
-    h('a', { class: 'btn btn-lg btn-block ' + (featured ? 'btn-accent' : 'btn-ghost'), href: startHref }, amt ? 'Start with ' + name : 'Start free'));
+    h('a', { class: 'btn btn-lg btn-block ' + (featured ? 'btn-accent' : 'btn-ghost'), href: amt ? (me ? '#/plans' : '#/signup') : startHref }, amt ? (me ? 'Choose plan' : 'Start with ' + name) : 'Start free'));
   const faq = (q, a) => h('details', {}, h('summary', {}, q, icon('plus', 18)), h('p', {}, a));
 
   mount(
