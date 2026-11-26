@@ -10,7 +10,7 @@
     { "src": "^/css/(.*)$", "dest": "/public/css/$1" },
     { "src": "^/brand/(.*)$", "dest": "/public/brand/$1" },
     { "src": "^/logos/(.*)$", "dest": "/public/logos/$1" },
-    { "src": "^/(robots\.txt|sitemap\.xml|manifest\.webmanifest|llms\.txt|favicon\.svg)$", "dest": "/public/$1" },
+    { "src": "^/(robots\\.txt|sitemap\\.xml|manifest\\.webmanifest|llms\\.txt|favicon\\.svg)$", "dest": "/public/$1" },
     { "src": "^/(how|features|pricing|payments|about|privacy|terms|support)$", "dest": "/public/index.html" },
     { "src": "/(.*)", "dest": "/api/index.js" }
   ]
