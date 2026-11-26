@@ -1317,7 +1317,7 @@ table.compare td svg { color: var(--ok); vertical-align: middle; }
 .country-block + .country-block { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
 .country-block .pbar-top .row { gap: 6px; }
 
-@media (max-width: 1100px) { .plans-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 1320px) { .plans-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 640px) {
   .plans-grid { grid-template-columns: 1fr; }
   .plan-feats.two { grid-template-columns: 1fr; }

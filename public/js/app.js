@@ -194,10 +194,10 @@ function phone({ brand = 'Your brand', hook = '', captions = [], cta = 'Learn mo
 
 /* ============================================================ PUBLIC SITE */
 function siteNav() {
-  const links = [['#/how', 'How it works'], ['#/features', 'Features'], ['#/pricing', 'Pricing'], ['#/payments', 'Payments'], ['#/about', 'About'], ...(me ? [['#/plans', 'Plans']] : [])];
+  const links = [['#/how', 'How it works'], ['#/features', 'Features'], ['#/pricing', 'Pricing'], ['#/payments', 'Payments'], ['#/about', 'About']];
   const cur = location.hash || '#/';
   const auth = () => (me
-    ? [h('a', { class: 'btn btn-primary', href: '#/dashboard' }, 'Open dashboard', icon('arrow', 16))]
+    ? [h('a', { class: 'btn btn-accent', href: '#/plans' }, 'Upgrade account', icon('arrow', 16)), h('a', { class: 'btn btn-primary', href: '#/dashboard' }, 'Open dashboard', icon('arrow', 16))]
     : [h('a', { class: 'btn btn-quiet', href: '#/login' }, 'Log in'), h('a', { class: 'btn btn-primary', href: '#/signup' }, 'Start free')]);
   const menu = h('div', { class: 'nav-menu', hidden: true },
     links.map(([href, label]) => h('a', { href, class: cur === href ? 'on' : '' }, label)), h('div', { class: 'nav-menu-auth' }, auth()));
