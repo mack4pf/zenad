@@ -1,0 +1,13 @@
+{
+  "name": "Zenad AI",
+  "short_name": "Zenad",
+  "description": "AI ads that create, target and optimize campaigns.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f7f6f2",
+  "theme_color": "#111114",
+  "icons": [
+    { "src": "/brand/zenad-mark.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

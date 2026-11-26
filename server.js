@@ -38,6 +38,22 @@ function buildApp() {
   app.use('/api', requireCsrfHeader);
 
   app.get('/api/health', (req, res) => res.json({ ok: true, version: '2026-11-26.practice-today', engine: config.aiProvider === 'anthropic' && config.anthropicKey ? 'anthropic' : 'builtin' }));
+
+  const appUrl = (process.env.APP_URL || 'https://zenadai.online').replace(/\/$/, '');
+  app.get(['/robots.txt', '/sitemap.xml', '/llms.txt'], (req, res) => {
+    res.set('Cache-Control', 'public, max-age=3600, s-maxage=86400');
+    if (req.path === '/robots.txt') {
+      res.type('text/plain').send(`User-agent: *\nAllow: /\nDisallow: /#/admin\nDisallow: /#/dashboard\nDisallow: /api/\n\nSitemap: ${appUrl}/sitemap.xml\n`);
+      return;
+    }
+    if (req.path === '/llms.txt') {
+      res.type('text/plain').send(`# Zenad AI\n\n> Zenad AI creates, targets, reviews, and optimizes video ad campaigns.\n\n- Website: ${appUrl}\n- How it works: ${appUrl}/how\n- Features: ${appUrl}/features\n- Pricing: ${appUrl}/pricing\n- Payments: ${appUrl}/payments\n- About: ${appUrl}/about\n- Support: ${appUrl}/support\n`);
+      return;
+    }
+    const pages = ['', '/how', '/features', '/pricing', '/payments', '/about', '/privacy', '/terms', '/support'];
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${pages.map((page) => `\n  <url><loc>${appUrl}${page}</loc><changefreq>${page === '' ? 'weekly' : 'monthly'}</changefreq><priority>${page === '' ? '1.0' : '0.7'}</priority></url>`).join('')}\n</urlset>`;
+    res.type('application/xml').send(xml);
+  });
   app.use('/api/auth', require('./src/routes/auth'));
   app.use('/api/campaigns', require('./src/routes/campaigns'));
   app.use('/api/analytics', require('./src/routes/analytics'));
@@ -49,7 +65,16 @@ function buildApp() {
   app.use('/api/support', require('./src/routes/support'));
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found.' }));
 
-  app.use(express.static(path.join(__dirname, 'public')));
+  app.use(express.static(path.join(__dirname, 'public'), {
+    extensions: ['html'],
+    setHeaders(res, filePath) {
+      if (/\/public\/(brand|logos|js|css)\//.test(filePath)) res.set('Cache-Control', 'public, max-age=86400, s-maxage=604800, immutable');
+    },
+  }));
+  app.get(['/how', '/features', '/pricing', '/payments', '/about', '/privacy', '/terms', '/support'], (req, res) => {
+    res.set('Cache-Control', 'public, max-age=300, s-maxage=3600');
+    res.sendFile(path.join(__dirname, 'public', 'index.html'));
+  });
   app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 
   // Generic errors only: never expose stack traces or internals.
