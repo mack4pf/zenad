@@ -201,6 +201,21 @@ test('ad credit: launch needs credit, crypto deposit, admin confirms, credit add
   assert.strictEqual(ok.json.status, 'live');
   // live now: the $20/day budget is spent from credit through the day (a little each minute)
   assert.ok((await call('a', 'GET', '/api/billing')).json.balanceCents <= 5000);
+  const { Campaign } = require('../src/models');
+  const liveCampaign = await Campaign.findById(id);
+  liveCampaign.lastAccrualAt = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  liveCampaign.chargedCents = 0;
+  liveCampaign.accrualCarry = 0;
+  await liveCampaign.save();
+  const recorded = await call('boss', 'POST', '/api/admin/traffic/record', { campaignId: id, views: 100, visits: 10, sales: 2 });
+  assert.strictEqual(recorded.status, 200);
+  assert.strictEqual(recorded.json.spendCents, 2000);
+  const billing = await call('a', 'GET', '/api/billing');
+  assert.strictEqual(billing.json.balanceCents, 3000);
+  assert.ok(billing.json.transactions.some((tx) => tx.type === 'spend' && tx.amountCents === -2000));
+  const analytics = await call('a', 'GET', `/api/analytics?days=7&campaignId=${id}`);
+  assert.strictEqual(analytics.json.totals.spend, 20);
+  assert.strictEqual(analytics.json.totals.results, 2);
   assert.strictEqual((await call('boss', 'POST', `/api/admin/reviews/${id}/approve`)).status, 409); // never twice
 });
 

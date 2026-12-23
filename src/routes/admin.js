@@ -296,6 +296,7 @@ router.post('/traffic/record', async (req, res) => {
   if (!c) return res.status(404).json({ error: 'Campaign not found.' });
   if (c.status !== 'live') return res.status(409).json({ error: LIVE_ONLY });
   try { await traffic.addToCampaign(c, { views, visits, sales }, day); } catch (e) { return res.status(409).json({ error: e.message }); }
+  const spendCents = await credit.accrue(c);
   if (p.data.countries && p.data.countries.length) await Campaign.updateOne({ _id: c._id }, { $addToSet: { zenadCountries: { $each: p.data.countries } } });
   if (p.data.states && p.data.states.length) await Campaign.updateOne({ _id: c._id }, { $addToSet: { zenadStates: { $each: p.data.states } } });
   if (p.data.cities && p.data.cities.length) await Campaign.updateOne({ _id: c._id }, { $addToSet: { zenadCities: { $each: p.data.cities } } });
@@ -305,7 +306,7 @@ router.post('/traffic/record', async (req, res) => {
   const r = await TrafficRun.create({ campaignId: c._id, userId: c.userId, kind: 'manual', views: { min: views, max: views }, visits: { min: visits, max: visits }, sales: { min: sales, max: sales },
     ticks: 1, totals: { views, visits, sales }, status: 'done', endsAt: new Date(), createdBy: req.user.email });
   await Activity.create({ userId: c.userId, campaignId: c._id, message: `Zenad recorded ${views.toLocaleString()} views, ${visits.toLocaleString()} visits and ${sales.toLocaleString()} sales for ${day.toISOString().slice(0, 10)}.` });
-  res.json({ run: runOut(r) });
+  res.json({ run: runOut(r), spendCents });
 });
 
 // Start an automation: every N minutes for H hours, add a random amount within each range.

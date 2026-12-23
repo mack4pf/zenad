@@ -1,5 +1,6 @@
 // Ad credit balance and ledger. Every change to a balance writes a ledger row.
 const { User, CreditTx, Campaign, Metric, Activity } = require('./models');
+const accrualQueues = new Map();
 
 async function addCredit(userId, cents, type, { ref, note } = {}) {
   const user = await User.findOneAndUpdate({ _id: userId }, { $inc: { creditCents: cents } }, { new: true });
@@ -54,7 +55,7 @@ async function ledgerAdd(c, cents, balanceAfter, now) {
 }
 
 // Spend what has built up since the last time. Returns cents spent.
-async function accrue(c, now = new Date()) {
+async function accrueCampaign(c, now) {
   if (c.status !== 'live') return 0;
   if (!c.lastAccrualAt) { startClock(c, now); await c.save(); return 0; }
   const elapsed = now - new Date(c.lastAccrualAt);
@@ -96,6 +97,27 @@ async function accrue(c, now = new Date()) {
   }
   await c.save();
   return spent;
+}
+
+async function accrue(c, now = new Date()) {
+  const id = String(c._id);
+  const previous = accrualQueues.get(id) || Promise.resolve();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const queued = previous.then(() => gate);
+  accrualQueues.set(id, queued);
+  await previous;
+  try {
+    const current = await Campaign.findById(c._id);
+    if (!current) return 0;
+    const spent = await accrueCampaign(current, now);
+    if (typeof c.set === 'function') c.set(current.toObject());
+    else Object.assign(c, current.toObject());
+    return spent;
+  } finally {
+    release();
+    if (accrualQueues.get(id) === queued) accrualQueues.delete(id);
+  }
 }
 
 // Every minute: spend for every live campaign.

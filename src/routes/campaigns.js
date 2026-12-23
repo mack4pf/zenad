@@ -122,7 +122,7 @@ router.get('/:id', async (req, res) => {
     activity: activity.map(serialize.activity),
     assets: assets.map(serialize.asset),
     metrics: { spend: m.spend, impressions: m.impressions, clicks: m.clicks, results: m.results,
-      costPerResult: m.results ? +(m.spend / m.results).toFixed(2) : null },
+      costPerResult: m.spend > 0 && m.results > 0 ? +(m.spend / m.results).toFixed(2) : null },
   });
 });
 

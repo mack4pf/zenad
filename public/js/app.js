@@ -1997,7 +1997,14 @@ async function adminTraffic() {
   const recordBtn = h('button', { class: 'btn btn-primary', disabled: !sel || sel.status !== 'live' }, icon('plus', 15), 'Add to campaign');
   recordBtn.addEventListener('click', async () => {
     recordBtn.disabled = true;
-    try { await api('/admin/traffic/record', { method: 'POST', body: { campaignId: sel.id, date: mDate.value, views: val(mViews), visits: val(mVisits), sales: val(mSales), countries: mCountries.value.split(',').map((x) => x.trim()).filter((x) => x.length > 1), states: mStates.value.split(',').map((x) => x.trim()).filter(Boolean), cities: mCities.value.split(',').map((x) => x.trim()).filter(Boolean) } }); toast('Added. It shows in the user\'s analytics now, and on Shoplinea within a minute.', 'ok'); adminTraffic(); }
+    try {
+      const result = await api('/admin/traffic/record', { method: 'POST', body: { campaignId: sel.id, date: mDate.value, views: val(mViews), visits: val(mVisits), sales: val(mSales), countries: mCountries.value.split(',').map((x) => x.trim()).filter((x) => x.length > 1), states: mStates.value.split(',').map((x) => x.trim()).filter(Boolean), cities: mCities.value.split(',').map((x) => x.trim()).filter(Boolean) } });
+      const spent = Number(result.spendCents) || 0;
+      toast(spent > 0
+        ? `Added. $${(spent / 100).toFixed(2)} of accrued ad spend was debited from credit. Analytics updated; Shoplinea syncs within a minute.`
+        : 'Added. Campaign spend is debited from ad credit at its daily budget as it runs. Analytics updated; Shoplinea syncs within a minute.', 'ok');
+      adminTraffic();
+    }
     catch (x) { toast(x.message, 'err'); recordBtn.disabled = false; }
   });
 
@@ -2044,7 +2051,7 @@ async function adminTraffic() {
     sel ? h('div', {},
       h('div', { class: 'card card-pad' },
         h('h3', {}, 'Record traffic once'),
-        h('p', { class: 'small muted mb' }, 'For numbers already delivered. Works on any account; the user sees a note in their activity feed.'),
+        h('p', { class: 'small muted mb' }, 'For numbers already delivered. Live campaigns spend from ad credit at their daily budget; this entry reconciles accrued spend and records the debit in credit history. The user sees a note in their activity feed.'),
         h('div', { class: 'stack' }, h('div', { class: 'field' }, h('label', { class: 'label' }, 'Day'), mDate),
           h('div', { class: 'grid-3' }, h('div', { class: 'field' }, h('label', { class: 'label' }, 'Views'), mViews), h('div', { class: 'field' }, h('label', { class: 'label' }, 'Visits'), mVisits), h('div', { class: 'field' }, h('label', { class: 'label' }, 'Sales'), mSales)),
           h('div', { class: 'grid-3' },
