@@ -34,7 +34,11 @@ const Campaign = mongoose.model('Campaign', new Schema({
   launchedAt: Date,
   lastTrafficAt: Date, // last time any view, visit or sale was recorded
   products: [{ name: { type: String, maxlength: 200 }, price: Number, image: { type: String, maxlength: 1000 } }], // store products the ads feature
+  targetType: { type: String, enum: ['store', 'products'], default: 'store' },
+  targetProducts: [{ type: String, maxlength: 200 }],
   chargedCents: { type: Number, default: 0 }, // spend already taken from the ad credit balance
+  reservedCents: { type: Number, default: 0 }, // finite campaign budget deducted up front, not yet spent
+  budgetPrepaid: { type: Boolean, default: false },
   source: { type: String, default: 'app' }, // 'app' or 'partner' (created through the partner API)
   partnerName: { type: String, maxlength: 60 },  // e.g. Shoplinea
   style: { type: String, enum: ['realistic', 'demo', 'ugc', 'carousel'], default: 'realistic' },

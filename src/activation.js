@@ -1,10 +1,12 @@
-// Partner campaigns (e.g. from Shoplinea) run automatically once the user has ad credit:
-// they wait as "awaiting_credit", then Zenad AI writes the ads and starts the campaign.
+// Finite campaigns reserve their full budget when created. Until-paused campaigns use daily credit.
 const { Campaign, Brand, Ad, AiInternal, Activity, User } = require('./models');
 const engine = require('./ai/engine');
 const credit = require('./credit');
 
 const neededCents = (c) => Math.round((c.dailyBudget || 0) * 100);
+const startBudgetCents = (c) => c.durationDays
+  ? credit.reservationNeededOf(c)
+  : neededCents(c);
 
 async function writeAds(campaign) {
   if (await Ad.exists({ campaignId: campaign._id })) return;
@@ -27,11 +29,15 @@ async function activate(campaign) {
   const hasAds = await Ad.exists({ campaignId: campaign._id });
 
   if (!hasAds) {
-    if ((owner.creditCents || 0) < neededCents(campaign)) {
+    const funded = campaign.durationDays
+      ? await credit.ensureCampaignBudget(campaign)
+      : (owner.creditCents || 0) >= neededCents(campaign);
+    if (!funded) {
       if (campaign.status !== 'awaiting_credit') {
         campaign.status = 'awaiting_credit';
         await campaign.save();
-        await Activity.create({ userId: campaign.userId, campaignId: campaign._id, message: `Waiting for ad credit. Zenad AI starts writing your ads once you have at least $${campaign.dailyBudget.toFixed(2)} of credit.` });
+        const required = startBudgetCents(campaign) / 100;
+        await Activity.create({ userId: campaign.userId, campaignId: campaign._id, message: `Waiting for ad credit. Zenad AI starts writing your ads once you have at least $${required.toFixed(2)} available.` });
       }
       return 'awaiting_credit';
     }
@@ -45,13 +51,17 @@ async function activate(campaign) {
 
   if (!campaign.adminApprovedAt) return campaign.status;
 
-  // Needs at least one day of budget in ad credit; then the ads run and spend from credit through the day.
+  // Finite runs need their remaining budget reserved; until-paused runs need one day of credit.
   const resumed = (campaign.chargedCents || 0) > 0;
   const fresh = await User.findById(campaign.userId);
-  if (!credit.canStart(fresh, campaign)) {
+  const funded = campaign.durationDays
+    ? await credit.ensureCampaignBudget(campaign)
+    : credit.canStart(fresh, campaign);
+  if (!funded) {
     if (campaign.status !== 'awaiting_credit') {
       campaign.status = 'awaiting_credit'; await campaign.save();
-      await Activity.create({ userId: campaign.userId, campaignId: campaign._id, message: `Approved and ready. It starts once you have at least $${campaign.dailyBudget.toFixed(2)} of ad credit.` });
+      const required = startBudgetCents(campaign) / 100;
+      await Activity.create({ userId: campaign.userId, campaignId: campaign._id, message: `Approved and ready. It starts once you have at least $${required.toFixed(2)} of ad credit.` });
     }
     return 'awaiting_credit';
   }

@@ -219,6 +219,73 @@ test('ad credit: launch needs credit, crypto deposit, admin confirms, credit add
   assert.strictEqual((await call('boss', 'POST', `/api/admin/reviews/${id}/approve`)).status, 409); // never twice
 });
 
+test('finite budgets are reserved upfront, accrue once, and refund unused credit on pause', async (t) => {
+  if (skip) return t.skip(skip);
+  await call('finite', 'POST', '/api/auth/signup', { email: 'finite@x.com', password: 'password123' });
+  const { User, Campaign } = require('../src/models');
+  const owner = await User.findOne({ email: 'finite@x.com' });
+  owner.creditCents = 5000;
+  await owner.save();
+
+  const created = await call('finite', 'POST', '/api/campaigns', { ...form, dailyBudget: 10, durationDays: 3 });
+  assert.strictEqual(created.status, 201);
+  const campaign = await Campaign.findById(created.json.campaign.id);
+  assert.strictEqual(campaign.reservedCents, 3000);
+  assert.strictEqual(campaign.chargedCents, 0);
+  assert.strictEqual((await User.findById(owner._id)).creditCents, 2000);
+
+  campaign.status = 'live';
+  campaign.lastAccrualAt = new Date(Date.now() - 12 * 60 * 60 * 1000);
+  await campaign.save();
+  await require('../src/credit').accrue(campaign);
+  const afterAccrual = await Campaign.findById(campaign._id);
+  assert.ok(afterAccrual.chargedCents >= 499 && afterAccrual.chargedCents <= 500);
+  assert.strictEqual((await User.findById(owner._id)).creditCents, 2000);
+
+  const paused = await call('finite', 'POST', `/api/campaigns/${campaign._id}/pause`);
+  assert.strictEqual(paused.status, 200);
+  const finalCampaign = await Campaign.findById(campaign._id);
+  const finalOwner = await User.findById(owner._id);
+  assert.strictEqual(finalCampaign.reservedCents, 0);
+  assert.strictEqual(finalOwner.creditCents + finalCampaign.chargedCents, 5000);
+});
+
+test('finite campaign creation refuses less than its full budget without taking credit', async (t) => {
+  if (skip) return t.skip(skip);
+  await call('finite-low', 'POST', '/api/auth/signup', { email: 'finite-low@x.com', password: 'password123' });
+  const { User, Campaign } = require('../src/models');
+  const owner = await User.findOne({ email: 'finite-low@x.com' });
+  owner.creditCents = 2999;
+  await owner.save();
+  const response = await call('finite-low', 'POST', '/api/campaigns', { ...form, dailyBudget: 10, durationDays: 3 });
+  assert.strictEqual(response.status, 402);
+  assert.strictEqual(response.json.neededCents, 3000);
+  assert.strictEqual((await User.findById(owner._id)).creditCents, 2999);
+  assert.strictEqual(await Campaign.countDocuments({ userId: owner._id }), 0);
+});
+
+test('connected finite campaigns reserve their full budget and preserve product targets', async (t) => {
+  if (skip) return t.skip(skip);
+  await call('partner-finite', 'POST', '/api/auth/signup', { email: 'partner-finite@x.com', password: 'password123' });
+  const key = await call('partner-finite', 'POST', '/api/keys', { name: 'Shoplinea' });
+  const { User, Campaign } = require('../src/models');
+  const owner = await User.findOne({ email: 'partner-finite@x.com' });
+  owner.creditCents = 5000;
+  await owner.save();
+
+  const created = await call('partner', 'POST', '/api/v1/campaigns', {
+    brand: { name: 'Shoplinea Store', website: 'https://store.example.com' },
+    goal: 'sales', dailyBudget: 10, durationDays: 3, platforms: ['facebook'],
+    partner: 'Shoplinea', targetType: 'products', targetProducts: ['Widget'],
+    products: [{ name: 'Widget', price: 20 }],
+  }, { Authorization: `Bearer ${key.json.secret}` });
+  assert.strictEqual(created.status, 201);
+  const campaign = await Campaign.findById(created.json.campaign.id);
+  assert.deepStrictEqual(campaign.targetProducts, ['Widget']);
+  assert.strictEqual(campaign.reservedCents, 3000);
+  assert.strictEqual((await User.findById(owner._id)).creditCents, 2000);
+});
+
 test('plans: free limits, pay from credit, yearly', async (t) => {
   if (skip) return t.skip(skip);
   await call('p', 'POST', '/api/auth/signup', { email: 'plan@x.com', password: 'password123' });

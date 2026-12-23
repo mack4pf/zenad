@@ -1,8 +1,7 @@
-// Ad approval: the user approves ads (one by one or all) and submits them, then the Zenad team
-// approves them in the admin panel. After that the ads spend the daily budget from ad credit,
-// starts the campaign on the selected platforms and emails the user.
+// Ad approval: the user approves ads, then the Zenad team approves them before they run.
 const { Campaign, Ad, Brand, User, Activity } = require('./models');
 const { planOf, upgradeMsg } = require('./plans');
+const credit = require('./credit');
 const email = require('./email');
 const { PLATFORMS } = require('./platforms');
 
@@ -59,11 +58,14 @@ async function sendLiveEmail(campaign) {
       ['Approved ads', String(approved)],
       ['Platforms', platformNames(campaign.platforms)],
       ['Daily budget', `$${campaign.dailyBudget.toFixed(2)}`],
+      ...(campaign.durationDays ? [['Total budget charged upfront', `$${(campaign.dailyBudget * campaign.durationDays).toFixed(2)}`]] : []),
       ['Runs for', campaign.durationDays ? `${campaign.durationDays} days` : 'Until you pause it'],
       ...(campaign.partnerName ? [['Created from', campaign.partnerName]] : []),
     ],
     button: { label: 'View campaign', url: `${email.APP()}/#/campaign/${campaign._id}` },
-    footnote: `Your ads spend $${campaign.dailyBudget.toFixed(2)} a day from your ad credit, a little at a time through the day. If your credit runs out, the ads pause and continue when you top up.`,
+    footnote: campaign.durationDays
+      ? 'Your total campaign budget was charged upfront. If you pause early, the unused budget is returned to your Zenad ad credit.'
+      : `Your ads use $${campaign.dailyBudget.toFixed(2)} of ad credit per day while live. They pause if credit runs out.`,
   });
 }
 
@@ -74,7 +76,7 @@ async function sendNeedsCreditEmail(campaign) {
     to: user.email,
     subject: `Your ads for ${brand ? brand.name : 'your campaign'} are approved: add ad credit to start`,
     title: 'Your ads are approved',
-    intro: `Zenad AI approved your ads. Add at least $${campaign.dailyBudget.toFixed(2)} of ad credit (one day of budget) and Zenad AI starts running them on ${platformNames(campaign.platforms)} automatically.`,
+    intro: `Zenad AI approved your ads. Add at least $${((campaign.durationDays ? credit.reservationNeededOf(campaign) : Math.round(campaign.dailyBudget * 100)) / 100).toFixed(2)} of ad credit and Zenad AI starts running them on ${platformNames(campaign.platforms)} automatically.`,
     button: { label: 'Buy ad credit', url: `${email.APP()}/#/billing` },
   });
 }

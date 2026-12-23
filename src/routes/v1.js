@@ -12,6 +12,7 @@ const serialize = require('../serialize');
 const { activate } = require('../activation');
 const review = require('../review');
 const { planOf } = require('../plans');
+const credit = require('../credit');
 
 const router = express.Router();
 
@@ -53,9 +54,10 @@ router.get('/me', async (req, res) => {
 });
 
 // List the account's campaigns (read-only).
-const partnerCampaign = (c, brandName) => ({
-  id: String(c._id), brand: brandName || '', goal: c.goal, dailyBudget: c.dailyBudget, durationDays: c.durationDays || null,
+const partnerCampaign = (c, brand) => ({
+  id: String(c._id), brand: brand ? brand.name : '', destinationUrl: brand ? brand.website || '' : '', goal: c.goal, dailyBudget: c.dailyBudget, durationDays: c.durationDays || null,
   platforms: c.platforms, status: c.status, createdAt: c.createdAt, launchedAt: c.launchedAt || null, endsAt: c.endsAt || null,
+  targetType: c.targetType || 'store', targetProducts: c.targetProducts || [],
   spendCents: c.chargedCents || 0, billedDays: c.billedDays || 0,
   submittedAt: c.submittedAt || null, approvedAt: c.adminApprovedAt || null, reviewNote: c.reviewNote || null,
 });
@@ -64,8 +66,8 @@ const partnerCampaign = (c, brandName) => ({
 router.get('/campaigns', async (req, res) => {
   const list = await Campaign.find({ userId: req.owner._id }).sort({ createdAt: -1 }).limit(200);
   const brands = await Brand.find({ _id: { $in: list.map((c) => c.brandId) } });
-  const names = Object.fromEntries(brands.map((b) => [String(b._id), b.name]));
-  res.json({ campaigns: list.map((c) => partnerCampaign(c, names[String(c.brandId)])) });
+  const byId = Object.fromEntries(brands.map((b) => [String(b._id), b]));
+  res.json({ campaigns: list.map((c) => partnerCampaign(c, byId[String(c.brandId)])) });
 });
 
 const PartnerCampaign = z.object({
@@ -85,6 +87,8 @@ const PartnerCampaign = z.object({
   languages: z.array(z.string().max(20)).max(5).default(['English']),
   partner: z.string().min(1).max(60).optional(),
   storeName: z.string().min(1).max(120).optional(),
+  targetType: z.enum(['store', 'products']).default('store'),
+  targetProducts: z.array(z.string().trim().min(1).max(200)).max(30).default([]),
   durationDays: z.number().int().min(1).max(365).nullable().optional(), // null/absent = until paused
   // The store's products to feature (name, price, photo link). Each ad shows one of them.
   products: z.array(z.object({ name: z.string().trim().min(1).max(200), price: z.number().finite().min(0).max(1000000).optional(), image: z.string().url().max(1000).regex(/^https:\/\//).optional().or(z.literal('')) })).max(30).default([]),
@@ -137,6 +141,8 @@ router.post('/campaigns', async (req, res) => {
     goal: input.goal,
     dailyBudget: input.dailyBudget,
     products: input.products.map((p) => ({ name: p.name, price: p.price || 0, image: p.image || '' })),
+    targetType: input.targetType,
+    targetProducts: input.targetProducts,
     platforms: input.platforms,
     style: input.style,
     languages: input.languages,
@@ -145,28 +151,38 @@ router.post('/campaigns', async (req, res) => {
     durationDays: input.durationDays || null,
     status: 'awaiting_credit',
   });
-
-  // Remember which storefront this key is connected to, so Zenad can show it
-  // (e.g. "Shoplinea store: https://..." on the API keys page).
-  if (input.partner) {
-    await PartnerConnection.findOneAndUpdate(
-      { apiKeyId: req.apiKey._id, partner: input.partner },
-      {
-        $set: {
-          userId,
-          storeName: input.storeName || brand.name,
-          storeUrl: brand.website,
-          lastSeenAt: new Date(),
-        },
-        $inc: { campaignCount: 1 },
-      },
-      { upsert: true, new: true },
-    );
+  if (campaign.durationDays) {
+    const neededCents = credit.dailyCentsOf(campaign) * campaign.durationDays;
+    const owner = await credit.reserveCampaignBudget(campaign, neededCents);
+    if (!owner) {
+      await Promise.all([Campaign.deleteOne({ _id: campaign._id }), Brand.deleteOne({ _id: brand._id })]);
+      return res.status(402).json({
+        error: `Add $${(neededCents / 100).toFixed(2)} of ad credit to cover this campaign's full budget.`,
+        neededCents,
+        balanceCents: req.owner.creditCents || 0,
+      });
+    }
   }
 
-  // Runs now if the user has enough ad credit; otherwise waits ("awaiting_credit") and
-  // starts automatically as soon as credit is added in Zenad.
+  // Finite-duration budgets are already charged; until-paused campaigns need one day of credit to start.
   try {
+    // Remember which storefront this key is connected to, so Zenad can show it on the API keys page.
+    if (input.partner) {
+      await PartnerConnection.findOneAndUpdate(
+        { apiKeyId: req.apiKey._id, partner: input.partner },
+        {
+          $set: {
+            userId,
+            storeName: input.storeName || brand.name,
+            storeUrl: brand.website,
+            lastSeenAt: new Date(),
+          },
+          $inc: { campaignCount: 1 },
+        },
+        { upsert: true, new: true },
+      );
+    }
+
     const status = await activate(campaign);
     const fresh = await Campaign.findById(campaign._id);
     const ads = await Ad.find({ campaignId: campaign._id });
@@ -174,14 +190,23 @@ router.post('/campaigns', async (req, res) => {
     return res.status(201).json({
       campaign: serialize.campaign(fresh, brand),
       ads: ads.map(serialize.ad),
-      credit: { balanceCents: owner.creditCents || 0, neededCents: Math.round(input.dailyBudget * 100) },
+      credit: { balanceCents: owner.creditCents || 0, neededCents: campaign.durationDays
+        ? credit.dailyCentsOf(campaign) * campaign.durationDays
+        : Math.round(input.dailyBudget * 100) },
       buyCreditUrl: appUrl(req) + '/#/billing',
       message: status === 'review' ? 'Zenad AI wrote your ads. Preview them and approve the ones you like.'
         : status === 'awaiting_credit' ? 'Campaign saved. Zenad AI starts writing the ads once there is enough ad credit.'
           : 'Campaign saved.',
     });
   } catch (error) {
-    await Promise.all([Campaign.deleteOne({ _id: campaign._id }), Brand.deleteOne({ _id: brand._id })]);
+    await credit.refundCampaignBudget(campaign);
+    await Promise.all([
+      Ad.deleteMany({ campaignId: campaign._id }),
+      AiInternal.deleteMany({ campaignId: campaign._id }),
+      Activity.deleteMany({ campaignId: campaign._id }),
+      Campaign.deleteOne({ _id: campaign._id }),
+      Brand.deleteOne({ _id: brand._id }),
+    ]);
     console.error('partner campaign failed:', error.message);
     return res.status(502).json({ error: 'Zenad could not create the campaign right now.' });
   }
@@ -195,7 +220,7 @@ router.get('/campaigns/:id', async (req, res) => {
     Ad.find({ campaignId: campaign._id }),
     Metric.aggregate([{ $match: { campaignId: campaign._id } }, { $group: { _id: null, impressions: { $sum: '$impressions' }, clicks: { $sum: '$clicks' }, results: { $sum: '$results' }, spend: { $sum: '$spend' } } }]),
   ]);
-  res.json({ campaign: { ...serialize.campaign(campaign, brand), ...partnerCampaign(campaign, brand && brand.name) }, ads: ads.map(serialize.ad), metrics: totals[0] || { impressions: 0, clicks: 0, results: 0, spend: 0 } });
+  res.json({ campaign: { ...serialize.campaign(campaign, brand), ...partnerCampaign(campaign, brand) }, ads: ads.map(serialize.ad), metrics: totals[0] || { impressions: 0, clicks: 0, results: 0, spend: 0 } });
 });
 
 // Partners can report admin-verified delivery numbers (added on top). Spend is not taken from here:
@@ -344,7 +369,7 @@ router.post('/traffic', async (req, res) => {
   const todayTot = Object.fromEntries(todaySums.map((x) => [String(x._id), x]));
   const dayKey = day.toISOString().slice(0, 10);
   const practice = await require('../practice').forPartner(owner._id, p.data.practiceDelivered);
-  const brandNames = Object.fromEntries((await Brand.find({ _id: { $in: all.map((c) => c.brandId) } })).map((b) => [String(b._id), b.name]));
+  const brandById = Object.fromEntries((await Brand.find({ _id: { $in: all.map((c) => c.brandId) } })).map((b) => [String(b._id), b]));
   res.json({ ok: true, practice, credit: { balanceCents: fresh.creditCents || 0 }, campaigns: all.map((c) => {
     const t = tot[String(c._id)] || {};
     // Traffic that came from Zenad itself (admin panel, older records included) = everything Zenad
@@ -354,7 +379,7 @@ router.post('/traffic', async (req, res) => {
     const td = todayTot[String(c._id)] || {};
     const ptd = c.partnerToday && c.partnerToday.day === dayKey ? c.partnerToday : {};
     const zenadToday = { day: dayKey, views: Math.max(0, (td.views || 0) - (ptd.views || 0)), visits: Math.max(0, (td.visits || 0) - (ptd.visits || 0)), sales: Math.max(0, (td.sales || 0) - (ptd.sales || 0)) };
-    return { ...partnerCampaign(c, brandNames[String(c.brandId)]), zenadToday, totals: { views: t.views || 0, visits: t.visits || 0, sales: t.sales || 0 }, zenadAdded, zenadCountries: c.zenadCountries || [] };
+    return { ...partnerCampaign(c, brandById[String(c.brandId)]), zenadToday, totals: { views: t.views || 0, visits: t.visits || 0, sales: t.sales || 0 }, zenadAdded, zenadCountries: c.zenadCountries || [] };
   }) });
 });
 

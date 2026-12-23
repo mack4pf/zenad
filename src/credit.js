@@ -30,10 +30,58 @@ async function spend(userId, cents, { ref, note, type = 'spend' } = {}) {
 
 const dailyCentsOf = (c) => Math.round((c.dailyBudget || 0) * 100);
 const capOf = (c) => (c.durationDays ? dailyCentsOf(c) * c.durationDays : Infinity);
+const reservationNeededOf = (c) => Number.isFinite(capOf(c))
+  ? Math.max(0, capOf(c) - (c.chargedCents || 0) - (c.reservedCents || 0))
+  : 0;
 const utcDay = (d = new Date()) => { const x = new Date(d); x.setUTCHours(0, 0, 0, 0); return x; };
 
 // Enough credit to start or continue: one day of budget.
 const canStart = (user, c) => (user.creditCents || 0) >= dailyCentsOf(c);
+
+async function reserveCampaignBudget(c, cents = reservationNeededOf(c)) {
+  if (cents <= 0) return await User.findById(c.userId);
+  const user = await User.findOneAndUpdate(
+    { _id: c.userId, creditCents: { $gte: cents } },
+    { $inc: { creditCents: -cents } },
+    { new: true },
+  );
+  if (!user) return null;
+  await CreditTx.create({
+    userId: c.userId,
+    type: 'spend',
+    amountCents: -cents,
+    balanceAfterCents: user.creditCents,
+    ref: String(c._id),
+    note: `Campaign budget reserved (${(cents / 100).toFixed(2)} USD)`,
+  });
+  c.reservedCents = (c.reservedCents || 0) + cents;
+  c.budgetPrepaid = true;
+  await c.save();
+  return user;
+}
+
+async function refundCampaignBudget(c) {
+  const cents = c.reservedCents || 0;
+  if (cents <= 0) return null;
+  const updated = await Campaign.findOneAndUpdate(
+    { _id: c._id, reservedCents: { $gte: cents } },
+    { $inc: { reservedCents: -cents } },
+    { new: true },
+  );
+  if (!updated) return null;
+  const user = await addCredit(c.userId, cents, 'refund', {
+    ref: String(c._id),
+    note: `Unused campaign budget returned (${(cents / 100).toFixed(2)} USD)`,
+  });
+  c.reservedCents = 0;
+  return user;
+}
+
+async function ensureCampaignBudget(c) {
+  const needed = reservationNeededOf(c);
+  if (needed <= 0) return true;
+  return Boolean(await reserveCampaignBudget(c, needed));
+}
 
 // Start (or restart) the spending clock. Campaigns from the old prepaid system keep the day they
 // already paid for: spending resumes when that paid time runs out.
@@ -68,22 +116,32 @@ async function accrueCampaign(c, now) {
   cents = Math.min(cents, cap - (c.chargedCents || 0));
   let spent = 0;
   if (cents > 0) {
-    let user = await User.findOneAndUpdate({ _id: c.userId, creditCents: { $gte: cents } }, { $inc: { creditCents: -cents } }, { new: true });
-    if (user) spent = cents;
-    else {
-      // Not enough for all of it: spend what is left, then wait for a top-up.
-      const owner = await User.findById(c.userId);
-      const left = Math.max(0, Math.min(cents, (owner && owner.creditCents) || 0));
-      if (left > 0) {
-        user = await User.findOneAndUpdate({ _id: c.userId, creditCents: { $gte: left } }, { $inc: { creditCents: -left } }, { new: true });
-        if (user) spent = left;
+    if (Number.isFinite(cap) && (c.reservedCents || 0) > 0) {
+      spent = Math.min(cents, c.reservedCents);
+      c.reservedCents -= spent;
+      if (spent < cents) {
+        c.status = 'awaiting_credit';
+        c.lastAccrualAt = null;
+        c.accrualCarry = 0;
       }
-      c.status = 'awaiting_credit';
-      c.lastAccrualAt = null;
-      c.accrualCarry = 0;
-      await Activity.create({ userId: c.userId, campaignId: c._id, message: `Your ad credit ran out, so the ads paused. They continue automatically when you add at least $${(dailyCents / 100).toFixed(2)} of credit.` });
+    } else {
+      let user = await User.findOneAndUpdate({ _id: c.userId, creditCents: { $gte: cents } }, { $inc: { creditCents: -cents } }, { new: true });
+      if (user) spent = cents;
+      else {
+        // Not enough for all of it: spend what is left, then wait for a top-up.
+        const owner = await User.findById(c.userId);
+        const left = Math.max(0, Math.min(cents, (owner && owner.creditCents) || 0));
+        if (left > 0) {
+          user = await User.findOneAndUpdate({ _id: c.userId, creditCents: { $gte: left } }, { $inc: { creditCents: -left } }, { new: true });
+          if (user) spent = left;
+        }
+        c.status = 'awaiting_credit';
+        c.lastAccrualAt = null;
+        c.accrualCarry = 0;
+        await Activity.create({ userId: c.userId, campaignId: c._id, message: `Your ad credit ran out, so the ads paused. They continue automatically when you add at least $${(dailyCents / 100).toFixed(2)} of credit.` });
+      }
+      if (spent) await ledgerAdd(c, spent, user.creditCents, now);
     }
-    if (spent) await ledgerAdd(c, spent, user.creditCents, now);
   }
   if (c.status === 'live') c.lastAccrualAt = now;
   c.chargedCents = (c.chargedCents || 0) + spent;
@@ -133,6 +191,7 @@ async function stopClock(c, now = new Date()) {
   await accrue(c, now);
   c.lastAccrualAt = null;
   c.accrualCarry = 0;
+  await refundCampaignBudget(c);
 }
 
 function start() {
@@ -146,16 +205,25 @@ const billDue = () => accrueAll();
 
 // Delivered spend above what was prepaid (rare) is also taken from ad credit.
 async function chargeCampaign(campaign) {
+  if (campaign.budgetPrepaid) return null;
   const [row] = await Metric.aggregate([{ $match: { campaignId: campaign._id } }, { $group: { _id: null, spend: { $sum: '$spend' } } }]);
-  const spentCents = Math.round(((row && row.spend) || 0) * 100);
+  const metricSpendCents = Math.round(((row && row.spend) || 0) * 100);
+  const spentCents = Number.isFinite(capOf(campaign)) ? Math.min(metricSpendCents, capOf(campaign)) : metricSpendCents;
   const due = spentCents - (campaign.chargedCents || 0);
   if (due <= 0) return null;
+  const user = await spend(campaign.userId, due, {
+    ref: String(campaign._id),
+    note: 'Delivered ad spend above daily budget',
+  });
+  if (!user) return null;
   const updated = await Campaign.findOneAndUpdate(
     { _id: campaign._id, chargedCents: campaign.chargedCents || 0 },
     { $set: { chargedCents: spentCents } }, { new: true },
   );
-  if (!updated) return null; // another run already charged it
-  await addCredit(campaign.userId, -due, 'spend', { ref: String(campaign._id), note: 'Ad spend above daily budget' });
+  if (!updated) {
+    await addCredit(campaign.userId, due, 'refund', { ref: String(campaign._id), note: 'Duplicate spend charge reversed' });
+    return null;
+  }
   return due;
 }
 
@@ -166,4 +234,4 @@ async function chargeAll() {
   }
 }
 
-module.exports = { addCredit, spend, accrue, accrueAll, startClock, stopClock, canStart, dailyCentsOf, billDue, start, chargeCampaign, chargeAll };
+module.exports = { addCredit, spend, accrue, accrueAll, startClock, stopClock, canStart, dailyCentsOf, reservationNeededOf, reserveCampaignBudget, ensureCampaignBudget, billDue, start, chargeCampaign, chargeAll };

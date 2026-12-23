@@ -65,34 +65,47 @@ router.post('/', generateLimit, async (req, res) => {
     userId, brandId: brand._id, goal: input.goal, dailyBudget: input.dailyBudget,
     platforms: input.platforms, style: input.style, languages: input.languages, assetIds: assets.map((a) => a._id), durationDays: input.durationDays || null,
   });
+  if (campaign.durationDays) {
+    const neededCents = credit.dailyCentsOf(campaign) * campaign.durationDays;
+    const owner = await credit.reserveCampaignBudget(campaign, neededCents);
+    if (!owner) {
+      await Promise.all([Campaign.deleteOne({ _id: campaign._id }), Brand.deleteOne({ _id: brand._id })]);
+      return res.status(402).json({ error: `Add $${(neededCents / 100).toFixed(2)} of ad credit to cover this campaign's full budget.`, neededCents });
+    }
+  }
 
-  let result;
   try {
-    result = await engine.generate({ brand: input.brand, campaign: input, assets: assets.map((a) => ({ kind: a.kind, name: a.name })), tier: require('../plans').engineOf(req.user) });
+    const result = await engine.generate({ brand: input.brand, campaign: input, assets: assets.map((a) => ({ kind: a.kind, name: a.name })), tier: require('../plans').engineOf(req.user) });
+
+    // Each ad is built around one of the user's images: product and lifestyle shots first, then the logo.
+    const visuals = [...assets.filter((a) => a.kind !== 'logo'), ...assets.filter((a) => a.kind === 'logo')];
+    const ads = await Ad.insertMany(result.ads.map((a, i) => {
+      const { _reasons, ...safe } = a;
+      return { ...safe, userId, campaignId: campaign._id, imageId: visuals.length ? visuals[i % visuals.length]._id : null };
+    }));
+    campaign.audienceSummary = result.audienceSummary;
+    await campaign.save();
+
+    await AiInternal.create({
+      userId, campaignId: campaign._id, ...result.internal,
+      decisions: [{ at: new Date(), type: 'policy', flags: result.ads.filter((a) => a._reasons.length).map((a) => a._reasons) }],
+    });
+    await Activity.create({ userId, campaignId: campaign._id, message: `Created ${ads.length} ads for review.` });
+    require('../ai/images').later(campaign._id); // preview images by Grok, in the background
+
+    return res.status(201).json({ campaign: serialize.campaign(campaign, brand), ads: ads.map(serialize.ad) });
   } catch (err) {
-    console.error('generation failed:', err.message); // internal log only, never sent to client
+    console.error('campaign creation failed:', err.message);
+    await credit.refundCampaignBudget(campaign);
+    await Promise.all([
+      Ad.deleteMany({ campaignId: campaign._id }),
+      AiInternal.deleteMany({ campaignId: campaign._id }),
+      Activity.deleteMany({ campaignId: campaign._id }),
+    ]);
     await Campaign.deleteOne({ _id: campaign._id });
     await Brand.deleteOne({ _id: brand._id });
     return res.status(502).json({ error: 'We could not create your ads right now. Please try again.' });
   }
-
-  // Each ad is built around one of the user's images: product and lifestyle shots first, then the logo.
-  const visuals = [...assets.filter((a) => a.kind !== 'logo'), ...assets.filter((a) => a.kind === 'logo')];
-  const ads = await Ad.insertMany(result.ads.map((a, i) => {
-    const { _reasons, ...safe } = a;
-    return { ...safe, userId, campaignId: campaign._id, imageId: visuals.length ? visuals[i % visuals.length]._id : null };
-  }));
-  campaign.audienceSummary = result.audienceSummary;
-  await campaign.save();
-  require('../ai/images').later(campaign._id); // preview images by Grok, in the background
-
-  await AiInternal.create({
-    userId, campaignId: campaign._id, ...result.internal,
-    decisions: [{ at: new Date(), type: 'policy', flags: result.ads.filter((a) => a._reasons.length).map((a) => a._reasons) }],
-  });
-  await Activity.create({ userId, campaignId: campaign._id, message: `Created ${ads.length} ads for review.` });
-
-  res.status(201).json({ campaign: serialize.campaign(campaign, brand), ads: ads.map(serialize.ad) });
 });
 
 router.get('/', async (req, res) => {
@@ -148,9 +161,14 @@ router.post('/:id/launch', async (req, res) => {
   if (c.status === 'completed') return res.status(409).json({ error: 'This campaign has finished. Create a new one to run again.' });
   if (!c.adminApprovedAt && !(await Ad.countDocuments({ campaignId: c._id, status: 'approved' }))) return res.status(409).json({ error: 'Approve at least one ad first.' });
   const owner = await User.findById(req.user._id);
-  const neededCents = Math.round(c.dailyBudget * 100);
-  if (!credit.canStart(owner, c)) {
-    return res.status(402).json({ error: `You need at least $${c.dailyBudget.toFixed(2)} of ad credit (one day of budget).`, neededCents, balanceCents: owner.creditCents || 0 });
+  const neededCents = c.durationDays
+    ? credit.reservationNeededOf(c)
+    : Math.round(c.dailyBudget * 100);
+  const funded = c.durationDays
+    ? await credit.ensureCampaignBudget(c)
+    : credit.canStart(owner, c);
+  if (!funded) {
+    return res.status(402).json({ error: `You need at least $${(neededCents / 100).toFixed(2)} of ad credit to cover this campaign.`, neededCents, balanceCents: owner.creditCents || 0 });
   }
   try {
     if (!c.adminApprovedAt) {
